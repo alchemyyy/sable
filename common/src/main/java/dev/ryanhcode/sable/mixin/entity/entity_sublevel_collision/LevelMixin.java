@@ -10,15 +10,16 @@ import org.spongepowered.asm.mixin.Unique;
 public class LevelMixin implements LevelExtension {
 
     /**
-     * The JOML sink for this level.
+     * The JOML sink for the current thread.
      * We store vectors here so that {@link dev.ryanhcode.sable.sublevel.entity_collision.SubLevelEntityCollision} doesn't have to
-     * repeatedly allocate new vectors.
+     * repeatedly allocate new vectors. Each thread needs an independent sink because collision calculations mutate every value.
      */
     @Unique
-    private final LevelReusedVectors sable$reusedVectors = new LevelReusedVectors();
+    private final ThreadLocal<LevelReusedVectors> sable$reusedVectors =
+            ThreadLocal.withInitial(LevelReusedVectors::new);
 
     @Override
     public LevelReusedVectors sable$getJOMLSink() {
-        return this.sable$reusedVectors;
+        return this.sable$reusedVectors.get();
     }
 }

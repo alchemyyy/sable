@@ -16,6 +16,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -58,12 +59,16 @@ public class LevelAccelerator implements BlockGetter {
 
     @Override
     public @Nullable BlockEntity getBlockEntity(final BlockPos blockPos) {
-        return this.level.getBlockEntity(blockPos);
+        final LevelChunk chunk = this.getChunkIfLoaded(blockPos);
+        return chunk == null ? null : chunk.getBlockEntity(blockPos);
     }
 
     @Override
     public BlockState getBlockState(final BlockPos pos) {
-        final LevelChunk chunk = this.getChunk(pos);
+        final LevelChunk chunk = this.getChunkIfLoaded(pos);
+        if (chunk == null) {
+            return Blocks.AIR.defaultBlockState();
+        }
         return this.getBlockState(chunk, pos);
     }
 
@@ -85,9 +90,44 @@ public class LevelAccelerator implements BlockGetter {
 
     @Override
     public FluidState getFluidState(final BlockPos pos) {
-        final LevelChunk chunk = this.getChunk(pos);
+        final LevelChunk chunk = this.getChunkIfLoaded(pos);
+        return chunk == null ? Fluids.EMPTY.defaultFluidState() : chunk.getFluidState(pos);
+    }
 
-        return chunk.getFluidState(pos);
+    /**
+     * Gets a loaded chunk without scheduling a load or world generation.
+     */
+    public @Nullable LevelChunk getChunkIfLoaded(final BlockPos pos) {
+        return this.getChunkIfLoaded(pos.getX() >> 4, pos.getZ() >> 4);
+    }
+
+    /**
+     * Gets a loaded chunk without scheduling a load or world generation.
+     */
+    public @Nullable LevelChunk getChunkIfLoaded(final int chunkX, final int chunkZ) {
+        final long pos = ChunkPos.asLong(chunkX, chunkZ);
+
+        if (pos == this.cachedChunkPos && this.cachedChunkObj != null) {
+            return this.cachedChunkObj;
+        }
+
+        if (this.level.isClientSide) {
+            return this.level.getChunk(chunkX, chunkZ);
+        }
+
+        final ChunkHolder holder = ((ServerChunkCacheAccessor) this.level.getChunkSource()).invokeGetVisibleChunkIfPresent(pos);
+        if (holder == null) {
+            return null;
+        }
+
+        final LevelChunk chunk = holder.getFullChunkFuture()
+                .getNow(ChunkResult.error("No chunk at position"))
+                .orElse(null);
+        if (chunk != null) {
+            this.cachedChunkObj = chunk;
+            this.cachedChunkPos = pos;
+        }
+        return chunk;
     }
 
     public LevelChunk getChunk(final BlockPos pos) {
@@ -104,9 +144,12 @@ public class LevelAccelerator implements BlockGetter {
         final LevelChunk chunk;
 
         if (USE_CACHE_MAP) {
-            chunk = this.cachedLevelChunks.computeIfAbsent(pos, x -> this.grabChunkFast(chunkX, chunkZ, pos));
+            chunk = this.cachedLevelChunks.computeIfAbsent(
+                    pos,
+                    ignoredPosition -> this.grabChunkFast(chunkX, chunkZ)
+            );
         } else {
-            chunk = this.grabChunkFast(chunkX, chunkZ, pos);
+            chunk = this.grabChunkFast(chunkX, chunkZ);
         }
 
         this.cachedChunkObj = chunk;
@@ -115,18 +158,10 @@ public class LevelAccelerator implements BlockGetter {
         return chunk;
     }
 
-    private @NotNull LevelChunk grabChunkFast(final int chunkX, final int chunkZ, final long pos) {
-        if (this.level.isClientSide) {
-            return this.level.getChunk(chunkX, chunkZ);
-        }
-
-        final ChunkHolder holder = ((ServerChunkCacheAccessor) this.level.getChunkSource()).invokeGetVisibleChunkIfPresent(pos);
-
-        if (holder != null) {
-            final LevelChunk res = holder.getFullChunkFuture().getNow(ChunkResult.error("No chunk at position")).orElse(null);
-
-            if (res != null)
-                return res;
+    private @NotNull LevelChunk grabChunkFast(final int chunkX, final int chunkZ) {
+        final LevelChunk loadedChunk = this.getChunkIfLoaded(chunkX, chunkZ);
+        if (loadedChunk != null) {
+            return loadedChunk;
         }
 
         return this.level.getChunk(chunkX, chunkZ);
